@@ -1,0 +1,54 @@
+# Optional override: fixed subnets and a fixed IPv4 address for Traefik.
+#
+# Without it, Docker picks the next free subnet every time the networks are
+# created, so Traefik's address can change after a `docker compose down`
+# (or a Docker upgrade that takes everything down). Anything that trusts
+# Traefik by exact address (nginx `set_real_ip_from <ip>/32`, Apache
+# `RemoteIPInternalProxy`, allowlists) silently stops seeing real client IPs.
+#
+# Enable it from .env, never by editing this file (values are examples):
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.static-ip.yml
+#   TRAEFIK_SUBNET=10.250.0.0/24
+#   TRAEFIK_IP_RANGE=10.250.0.128/25
+#   TRAEFIK_IPV4=10.250.0.2
+#   TRAEFIK_DEFAULT_SUBNET=10.250.1.0/24
+#
+# Without COMPOSE_FILE this file is ignored and Docker assigns addresses as
+# before. Once enabled, every variable is required: compose refuses to start
+# instead of starting half-configured.
+#
+# - TRAEFIK_IP_RANGE is the pool for every other container on the network;
+#   keep TRAEFIK_IPV4 inside TRAEFIK_SUBNET but OUTSIDE this range, so no
+#   container can take Traefik's address first.
+# - TRAEFIK_DEFAULT_SUBNET pins the project's `default` network (used by
+#   ofelia). Compose does not guarantee the order in which it creates
+#   networks; if `default` stays dynamic it can grab TRAEFIK_SUBNET first and
+#   Traefik then fails with "Pool overlaps".
+# - Prefer subnets outside Docker's own pools (172.17.0.0/16-172.31.0.0/16 and
+#   192.168.0.0/16 by default, or your daemon's default-address-pools) and
+#   outside your LAN/VPN/VPC routes. A subnet inside Docker's pools works only
+#   if this project always creates its networks before any other project, or
+#   if default-address-pools excludes it.
+# - With COMPOSE_FILE set, do not run `docker compose -f docker-compose.yml ...`
+#   here: an explicit -f drops the override. List any other override files you
+#   already use in COMPOSE_FILE too.
+# - Docker cannot change the subnet of an existing network: see the README for
+#   switching an install that is already running.
+
+services:
+  traefik:
+    networks:
+      traefik:
+        ipv4_address: ${TRAEFIK_IPV4:?set TRAEFIK_IPV4 in .env (or drop docker-compose.static-ip.yml from COMPOSE_FILE)}
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${TRAEFIK_DEFAULT_SUBNET:?set TRAEFIK_DEFAULT_SUBNET in .env}
+  traefik:
+    ipam:
+      config:
+        - subnet: ${TRAEFIK_SUBNET:?set TRAEFIK_SUBNET in .env}
+          ip_range: ${TRAEFIK_IP_RANGE:?set TRAEFIK_IP_RANGE in .env}

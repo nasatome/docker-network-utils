@@ -22,6 +22,73 @@ docker compose restart traefik
 
 ---
 
+## Optional: fixed Traefik address
+
+By default Docker picks the subnets when the networks are created, so Traefik's
+IP can change after a `docker compose down` or a Docker upgrade. If a backend
+trusts Traefik by exact address (`set_real_ip_from <ip>/32` and the like), it
+silently loses the real client IP when that happens.
+
+`docker-compose.static-ip.yml` pins both networks of this project and Traefik's
+address. Enable it from `.env` (example values; see `.env.example`):
+
+```bash
+COMPOSE_FILE=docker-compose.yml:docker-compose.static-ip.yml
+TRAEFIK_SUBNET=10.250.0.0/24
+TRAEFIK_IP_RANGE=10.250.0.128/25
+TRAEFIK_IPV4=10.250.0.2
+TRAEFIK_DEFAULT_SUBNET=10.250.1.0/24
+```
+
+- Without `COMPOSE_FILE` nothing changes. With it, all four values are required.
+- `TRAEFIK_IP_RANGE` is where every other container gets its address; keep
+  `TRAEFIK_IPV4` inside `TRAEFIK_SUBNET` and outside that range. The range only
+  stops automatic allocation from taking Traefik's address; another container
+  given an explicit `ipv4_address` can still claim it. The first address of the
+  subnet (`.1`) is the gateway.
+- Prefer subnets outside Docker's own pools (`172.17-31.x`, `192.168.x` unless
+  your daemon sets `default-address-pools`) and outside your LAN/VPN/VPC routes.
+  A subnet inside Docker's pools can be taken by another project's network if
+  that one is created first, and then Traefik fails with "Pool overlaps".
+- Once enabled, never run `docker compose -f docker-compose.yml ...` in this
+  directory: an explicit `-f` drops the override. If you already use other
+  override files, list them in `COMPOSE_FILE` as well (Windows separator: `;`).
+
+### Switching a running install
+
+Docker cannot change the subnet of an existing network, so the networks have to
+be recreated. Containers from other projects that joined `reverse_traefik` keep
+it in use and must leave it first: this is a short outage for all of them.
+
+Traefik's Docker provider only refreshes on container start/die/health events,
+not when a container joins a network. Reconnect the backends **before** Traefik
+starts, or Traefik keeps routing to addresses it can no longer reach.
+
+```bash
+NET=reverse_traefik
+# 1. Note every attached container and its aliases BEFORE disconnecting.
+docker ps -a --filter network=$NET --format '{{.Names}} {{.State}}'
+docker inspect -f '{{.Name}} {{range (index .NetworkSettings.Networks "reverse_traefik").Aliases}}{{.}} {{end}}' <container>
+# 2. Detach them (all except Traefik). Continue only when none is left attached and,
+#    after `down`, both old networks are gone; then recreate WITHOUT starting.
+docker network disconnect $NET <container>
+docker compose down
+docker compose up -d --no-start
+# 3. Join them again with the same aliases, then start Traefik and ofelia.
+docker network connect --alias <alias> $NET <container>
+docker compose up -d
+docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' $(docker compose ps -q traefik)
+```
+
+Stopped containers attached to the old network keep pointing at it and fail on
+their next start: start or remove them before switching. To go back, restore
+your previous `COMPOSE_FILE` (or remove the five lines from `.env`), then
+detach, `docker compose down`, start Traefik first (`docker compose up -d
+traefik`), reconnect the others and `docker compose restart traefik` so it
+rediscovers them.
+
+---
+
 ## Ofelia: Docker Job Scheduler
 
 [Ofelia](https://github.com/mcuadros/ofelia) runs scheduled jobs in Docker containers. Configuration is in `ofelia.ini`.
